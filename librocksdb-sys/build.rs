@@ -423,12 +423,15 @@ fn build_snappy() {
     config.compile("libsnappy.a");
 }
 
-fn try_to_find_and_link_lib(lib_name: &str) -> bool {
+fn compile_requested(lib_name: &str) -> bool {
     println!("cargo:rerun-if-env-changed={lib_name}_COMPILE");
-    if let Ok(v) = env::var(format!("{lib_name}_COMPILE")) {
-        if v.to_lowercase() == "true" || v == "1" {
-            return false;
-        }
+    env::var(format!("{lib_name}_COMPILE"))
+        .is_ok_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+}
+
+fn try_to_find_and_link_lib(lib_name: &str) -> bool {
+    if compile_requested(lib_name) {
+        return false;
     }
 
     println!("cargo:rerun-if-env-changed={lib_name}_LIB_DIR");
@@ -504,9 +507,7 @@ fn main() {
     let target = env::var("TARGET").unwrap();
 
     if !try_to_find_and_link_lib("ROCKSDB") {
-        // rocksdb only works with the prebuilt rocksdb system lib on freebsd.
-        // we don't need to rebuild rocksdb
-        if target.contains("freebsd") {
+        if target.contains("freebsd") && !compile_requested("ROCKSDB") {
             println!("cargo:rustc-link-search=native=/usr/local/lib");
             let mode = match env::var_os("ROCKSDB_STATIC") {
                 Some(_) => "static",
