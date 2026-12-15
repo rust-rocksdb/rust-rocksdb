@@ -103,10 +103,10 @@ mod tests {
     use crate::compaction_filter::Decision;
     use crate::{Options, DB};
     use std::ffi::CString;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::Duration;
 
-    struct CountFilter(u16, CString);
+    struct CountFilter(u16);
     impl CompactionFilter for CountFilter {
         fn filter(&mut self, _level: u32, _key: &[u8], _value: &[u8]) -> crate::CompactionDecision {
             self.0 += 1;
@@ -118,7 +118,7 @@ mod tests {
         }
 
         fn name(&self) -> &CStr {
-            &self.1
+            c"CountFilter"
         }
     }
 
@@ -127,7 +127,7 @@ mod tests {
         type Filter = CountFilter;
 
         fn create(&self, _context: CompactionFilterContext) -> Self::Filter {
-            CountFilter(0, CString::new("CountFilter").unwrap())
+            CountFilter(0)
         }
 
         fn name(&self) -> &CStr {
@@ -157,20 +157,47 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    #[derive(Default)]
+    struct CallbackState {
+        calls: usize,
+        manual_calls: usize,
+        timed_out: bool,
+    }
+
+    #[derive(Default)]
+    struct CallbackTracker {
+        state: Mutex<CallbackState>,
+        arrived: Condvar,
+    }
+
     struct CountingFactory {
-        created: Arc<AtomicUsize>,
-        barrier: Barrier,
+        callbacks: Arc<CallbackTracker>,
     }
 
     impl CompactionFilterFactory for CountingFactory {
         type Filter = CountFilter;
 
         fn create(&self, context: CompactionFilterContext) -> Self::Filter {
-            assert!(context.is_manual_compaction);
-            self.created.fetch_add(1, Ordering::Relaxed);
-            // Keep both callbacks active at once.
-            self.barrier.wait();
-            CountFilter(0, CString::new("CountFilter").unwrap())
+            let callbacks = &self.callbacks;
+            let mut state = callbacks
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.calls += 1;
+            state.manual_calls += usize::from(context.is_manual_compaction);
+
+            // Keep the first callback active until the second arrives or the wait expires.
+            if state.calls == 1 {
+                let (mut state, wait) = callbacks
+                    .arrived
+                    .wait_timeout_while(state, Duration::from_secs(10), |state| state.calls < 2)
+                    .unwrap_or_else(PoisonError::into_inner);
+                state.timed_out = wait.timed_out();
+            } else if state.calls == 2 {
+                callbacks.arrived.notify_one();
+            }
+
+            CountFilter(0)
         }
 
         fn name(&self) -> &CStr {
@@ -181,14 +208,13 @@ mod tests {
     #[test]
     fn compaction_filter_factory_callbacks_are_concurrent() {
         let tempdir = tempfile::tempdir().unwrap();
-        let created = Arc::new(AtomicUsize::new(0));
+        let callbacks = Arc::new(CallbackTracker::default());
         let mut opts = Options::default();
         opts.create_if_missing(true);
         opts.set_disable_auto_compactions(true);
         opts.set_max_background_jobs(4);
         opts.set_compaction_filter_factory(CountingFactory {
-            created: Arc::clone(&created),
-            barrier: Barrier::new(2),
+            callbacks: Arc::clone(&callbacks),
         });
         let a = DB::open(&opts, tempdir.path().join("a")).unwrap();
         let b = DB::open(&opts, tempdir.path().join("b")).unwrap();
@@ -205,7 +231,13 @@ mod tests {
             }
         });
 
-        assert_eq!(created.load(Ordering::Relaxed), 2);
+        {
+            let state = callbacks.state.lock().unwrap();
+            assert_eq!(state.calls, 2, "expected two factory callbacks");
+            assert!(!state.timed_out, "factory callbacks did not overlap");
+            assert_eq!(state.manual_calls, 2, "expected two manual compactions");
+        }
+
         // Each filter keeps its first two keys, demonstrating independent state.
         for db in [&a, &b] {
             assert_eq!(db.get(b"k1").unwrap().as_deref(), Some(b"v".as_slice()));
