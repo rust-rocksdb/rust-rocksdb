@@ -501,26 +501,13 @@ fn main() {
         update_submodules();
     }
     bindgen_rocksdb();
-    let target = env::var("TARGET").unwrap();
 
     if !try_to_find_and_link_lib("ROCKSDB") {
-        // rocksdb only works with the prebuilt rocksdb system lib on freebsd.
-        // we don't need to rebuild rocksdb
-        if target.contains("freebsd") {
-            println!("cargo:rustc-link-search=native=/usr/local/lib");
-            let mode = match env::var_os("ROCKSDB_STATIC") {
-                Some(_) => "static",
-                None => "dylib",
-            };
-            println!("cargo:rustc-link-lib={mode}=rocksdb");
-
-            return;
-        }
-
         println!("cargo:rerun-if-changed=rocksdb/");
         fail_on_empty_directory("rocksdb");
         build_rocksdb();
     } else {
+        let target = env::var("TARGET").unwrap();
         cpp_link_stdlib(&target);
     }
     if cfg!(feature = "snappy") && !try_to_find_and_link_lib("SNAPPY") {
