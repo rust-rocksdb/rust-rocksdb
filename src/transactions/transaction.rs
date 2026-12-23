@@ -372,7 +372,7 @@ impl<DB> Transaction<'_, DB> {
             if val.is_null() {
                 Ok(None)
             } else {
-                Ok(Some(DBPinnableSlice::from_c(val)))
+                Ok(Some(DBPinnableSlice::from_c_cf(val, cf)))
             }
         }
     }
@@ -477,7 +477,7 @@ impl<DB> Transaction<'_, DB> {
             if val.is_null() {
                 Ok(None)
             } else {
-                Ok(Some(DBPinnableSlice::from_c(val)))
+                Ok(Some(DBPinnableSlice::from_c_cf(val, cf)))
             }
         }
     }

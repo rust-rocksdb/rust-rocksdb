@@ -599,7 +599,7 @@ impl<T: ThreadMode> TransactionDB<T> {
             if val.is_null() {
                 Ok(None)
             } else {
-                Ok(Some(DBPinnableSlice::from_c(val)))
+                Ok(Some(DBPinnableSlice::from_c_cf(val, cf)))
             }
         }
     }

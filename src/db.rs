@@ -1133,7 +1133,7 @@ impl<T: ThreadMode, D: DBInner> DBCommon<T, D> {
             if val.is_null() {
                 Ok(None)
             } else {
-                Ok(Some(DBPinnableSlice::from_c(val)))
+                Ok(Some(DBPinnableSlice::from_c_cf(val, cf)))
             }
         }
     }
@@ -1317,7 +1317,7 @@ impl<T: ThreadMode, D: DBInner> DBCommon<T, D> {
                         if v.is_null() {
                             Ok(None)
                         } else {
-                            Ok(Some(DBPinnableSlice::from_c(v)))
+                            Ok(Some(DBPinnableSlice::from_c_cf(v, cf)))
                         }
                     } else {
                         Err(convert_rocksdb_error(e))
