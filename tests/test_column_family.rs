@@ -17,14 +17,13 @@ mod util;
 use pretty_assertions::assert_eq;
 
 use rocksdb::{ColumnFamilyDescriptor, MergeOperands, Options, DB, DEFAULT_COLUMN_FAMILY_NAME};
-use rocksdb::{TransactionDB, TransactionDBOptions};
+use rocksdb::{DBWithThreadMode, TransactionDB, TransactionDBOptions};
 use util::DBPath;
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
-#[cfg(feature = "multi-threaded-cf")]
 use rocksdb::MultiThreaded;
 #[cfg(not(feature = "multi-threaded-cf"))]
 use rocksdb::SingleThreaded;
@@ -490,5 +489,45 @@ fn test_no_leaked_column_family() {
 
         // make it explicit not to drop the db until we get dir size above...
         drop(db);
+    }
+}
+
+#[test]
+fn pinned_slice_keeps_dropped_cf_alive() {
+    let n = DBPath::new("_rust_rocksdb_pinned_slice_keeps_dropped_cf_alive");
+    let mut opts = Options::default();
+    opts.create_if_missing(true);
+    let db = DBWithThreadMode::<MultiThreaded>::open(&opts, &n).unwrap();
+
+    // RocksDB deletes the SST files of a dropped column family once its last
+    // handle is destroyed, so they show whether the handle is still alive.
+    let sst_count = || {
+        fs::read_dir(&n)
+            .unwrap()
+            .filter(|f| f.as_ref().unwrap().path().extension() == Some("sst".as_ref()))
+            .count()
+    };
+
+    for batched in [false, true] {
+        db.create_cf("cf", &Options::default()).unwrap();
+        let cf = db.cf_handle("cf").unwrap();
+        db.put_cf(&cf, b"key", b"value").unwrap();
+        db.flush_cf(&cf).unwrap();
+
+        let slice = if batched {
+            db.batched_multi_get_cf(&cf, [b"key"], false)
+                .remove(0)
+                .unwrap()
+                .unwrap()
+        } else {
+            db.get_pinned_cf(&cf, b"key").unwrap().unwrap()
+        };
+        drop(cf);
+        db.drop_cf("cf").unwrap();
+
+        assert_eq!(sst_count(), 1, "batched: {batched}");
+        assert_eq!(&*slice, b"value");
+        drop(slice);
+        assert_eq!(sst_count(), 0, "batched: {batched}");
     }
 }

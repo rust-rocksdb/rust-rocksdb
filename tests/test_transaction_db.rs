@@ -18,9 +18,9 @@ mod util;
 use pretty_assertions::assert_eq;
 
 use rocksdb::{
-    CuckooTableOptions, DBAccess, Direction, Error, ErrorKind, FlushOptions, IteratorMode, Options,
-    ReadOptions, SliceTransform, TransactionDB, TransactionDBOptions, TransactionOptions,
-    WriteBatchWithTransaction, WriteOptions, DB,
+    CuckooTableOptions, DBAccess, Direction, Error, ErrorKind, FlushOptions, IteratorMode,
+    MultiThreaded, Options, ReadOptions, SliceTransform, TransactionDB, TransactionDBOptions,
+    TransactionOptions, WriteBatchWithTransaction, WriteOptions, DB,
 };
 use util::DBPath;
 
@@ -844,5 +844,43 @@ fn transaction_db_flush_cfs_opt() {
 
         assert_eq!(db.get_cf(&cf1, b"k1").unwrap().unwrap().as_slice(), b"v1");
         assert_eq!(db.get_cf(&cf2, b"k2").unwrap().unwrap().as_slice(), b"v2");
+    }
+}
+
+#[test]
+fn transaction_db_pinned_slice_keeps_dropped_cf_alive() {
+    let path = DBPath::new("_rust_rocksdb_transaction_db_pinned_slice_keeps_dropped_cf_alive");
+    let db = TransactionDB::<MultiThreaded>::open_default(&path).unwrap();
+
+    // RocksDB deletes the SST files of a dropped column family once its last
+    // handle is destroyed, so they show whether the handle is still alive.
+    let sst_count = || {
+        std::fs::read_dir(&path)
+            .unwrap()
+            .filter(|f| f.as_ref().unwrap().path().extension() == Some("sst".as_ref()))
+            .count()
+    };
+
+    let txn = db.transaction();
+    for read in ["db", "transaction", "for_update"] {
+        db.create_cf(read, &Options::default()).unwrap();
+        let cf = db.cf_handle(read).unwrap();
+        db.put_cf(&cf, b"key", b"value").unwrap();
+        db.flush_cf(&cf).unwrap();
+
+        let slice = match read {
+            "db" => db.get_pinned_cf(&cf, b"key"),
+            "transaction" => txn.get_pinned_cf(&cf, b"key"),
+            _ => txn.get_pinned_for_update_cf(&cf, b"key", true),
+        }
+        .unwrap()
+        .unwrap();
+        drop(cf);
+        db.drop_cf(read).unwrap();
+
+        assert_eq!(sst_count(), 1, "read: {read}");
+        assert_eq!(&*slice, b"value");
+        drop(slice);
+        assert_eq!(sst_count(), 0, "read: {read}");
     }
 }

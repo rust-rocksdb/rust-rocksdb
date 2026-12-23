@@ -162,7 +162,21 @@ pub type ColumnFamilyRef<'a> = Arc<BoundColumnFamily<'a>>;
 /// (`&ColumnFamily` and `BoundColumnFamily`)
 pub trait AsColumnFamilyRef {
     fn inner(&self) -> *mut ffi::rocksdb_column_family_handle_t;
+
+    /// Returns a reference that keeps the handle from being destroyed, for
+    /// values that have to stay valid after `drop_cf`.
+    #[doc(hidden)]
+    fn keep_alive(&self) -> ColumnFamilyKeepAlive {
+        ColumnFamilyKeepAlive(None)
+    }
 }
+
+/// Holds a share of a multi-threaded column family handle. The handle is
+/// destroyed once all shares are gone.
+pub struct ColumnFamilyKeepAlive(
+    #[allow(dead_code)] // only held for its `Drop`
+    Option<Arc<UnboundColumnFamily>>,
+);
 
 impl AsColumnFamilyRef for ColumnFamily {
     fn inner(&self) -> *mut ffi::rocksdb_column_family_handle_t {
@@ -184,6 +198,13 @@ impl AsColumnFamilyRef for &'_ ColumnFamily {
 impl AsColumnFamilyRef for Arc<BoundColumnFamily<'_>> {
     fn inner(&self) -> *mut ffi::rocksdb_column_family_handle_t {
         self.inner
+    }
+
+    fn keep_alive(&self) -> ColumnFamilyKeepAlive {
+        let ptr = Arc::into_raw(Arc::clone(self)).cast::<UnboundColumnFamily>();
+        // SAFETY: the reverse of the cast in bound_column_family(). Only the
+        // lifetime is dropped, and the holder must not outlive the db.
+        ColumnFamilyKeepAlive(Some(unsafe { Arc::from_raw(ptr) }))
     }
 }
 
